@@ -407,6 +407,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 ## Progress log
 
+- **2026-11-29** · Text frames show their column guides (#2398): each gutter's two edges and, for a frame with an inset, the box its text is set in, paler than the frame's edge, on every frame whether selected or not, as in InDesign. They sit where the composed text places its columns, and hide with frame edges and in Preview. Not for text on a path, or the inset box of a frame that isn't a rectangle. No readiness percentage change.
 - **2026-11-29** · With the Type tool, a click (Shift or not) on empty page or on the pasteboard deselects, dropping the caret and the frame holding it, as in InDesign; before, the frame stayed selected until another frame was clicked or the tool changed. Deselecting is not an undo step, and a drag from empty canvas still draws a new text frame. No readiness percentage change.
 - **2026-11-18** · IDML keeps images' alt text: custom alt text and decorative images (Object Export Options) are read from and written to `ObjectExportOption`, including anchored objects and object styles; alt text InDesign takes from image metadata imports as none with a warning (#2974). No readiness percentage changes.
 - **2026-11-18** · View › Extras › Show/Hide Link Badge: frames showing a linked picture carry a link badge on their top edge, a warning when the file changed and a stop when it is missing; hidden in Preview. No readiness percentage change.
