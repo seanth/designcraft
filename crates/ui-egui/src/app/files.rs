@@ -12,7 +12,7 @@ impl DesignApp {
     #[track_caller]
     pub fn pick_and_open(&mut self, purpose: &str) -> Result<Value, String> {
         if let Some(open) = self.services.open_async.as_mut() {
-            let request = ImportRequest { purpose: purpose.into(), target: self.session.active().map(|d| d.uid), wanted: Vec::new() };
+            let request = ImportRequest { purpose: purpose.into(), target: self.session.active().map(|d| d.uid), ..Default::default() };
             open(request);
             return Ok(Value::Null);
         }
@@ -129,7 +129,7 @@ impl DesignApp {
         designcraft_engine::cmd::has_doc(&self.session)?;
         if let Some(open) = self.services.open_async.as_mut() {
             let purpose = if kind.is_empty() { "styles".to_string() } else { format!("styles:{kind}") };
-            open(ImportRequest { purpose, target: self.session.active().map(|d| d.uid), wanted: Vec::new() });
+            open(ImportRequest { purpose, target: self.session.active().map(|d| d.uid), ..Default::default() });
             return Ok(Value::Null);
         }
         let kind = kind.to_string();
@@ -170,17 +170,122 @@ impl DesignApp {
     }
 
     pub fn import_request(&self, purpose: &str) -> ImportRequest {
-        ImportRequest { purpose: purpose.into(), target: self.session.active().map(|d| d.uid), wanted: Vec::new() }
+        ImportRequest { purpose: purpose.into(), target: self.session.active().map(|d| d.uid), ..Default::default() }
+    }
+
+    /// Ask the host for a folder for `purpose` (`package`, `documentFonts`; see
+    /// [`crate::Services::pick_folder`]): its files arrive later through the inbox, all with the
+    /// purpose `folder:<purpose>` and the request's own batch. A host delivers a dropped folder
+    /// the same way, as `folder:drop` with a batch of its own ([`crate::next_import_batch`]).
+    pub(crate) fn pick_folder(&mut self, purpose: &str) -> Result<Value, String> {
+        let request = ImportRequest { batch: crate::next_import_batch(), ..self.import_request(&format!("folder:{purpose}")) };
+        let pick = self.services.pick_folder.as_mut().ok_or("no folder picker here: the desktop app reads the folder beside the file")?;
+        pick(request);
+        Ok(Value::Null)
+    }
+
+    /// Take the folders handed over out of `inbox` and import each (see [`Self::import_folder`]):
+    /// a folder's files arrive with a `folder:` purpose and its batch, named by their paths in it.
+    /// Two folders handed over at once stay two.
+    fn import_folders(&mut self, inbox: &crate::Inbox) {
+        let folders: Vec<ImportedFile> = {
+            let mut files = inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (folders, rest) = std::mem::take(&mut *files).into_iter().partition(|f| f.request.purpose.starts_with("folder:"));
+            *files = rest;
+            folders
+        };
+        let mut folders = folders;
+        while let Some((purpose, batch)) = folders.first().map(|f| (f.request.purpose.clone(), f.request.batch)) {
+            let (folder, rest): (Vec<ImportedFile>, Vec<ImportedFile>) =
+                folders.into_iter().partition(|f| f.request.purpose == purpose && f.request.batch == batch);
+            folders = rest;
+            let Some(first) = folder.first() else { continue };
+            let request = ImportRequest { purpose: purpose.trim_start_matches("folder:").to_string(), ..first.request.clone() };
+            if self.ui.dialog.as_ref().is_some_and(|d| d.id != "findFont") {
+                self.status(crate::i18n::tr(&self.ui.language, "Folder cancelled while a dialog is open; choose it again"));
+                continue;
+            }
+            if let Err(e) = self.import_folder(&request, folder) {
+                self.status(e);
+            }
+        }
+    }
+
+    /// A folder handed over (picked or dropped), each file named by its path in it: `package`
+    /// opens its document with the `Document Fonts` beside it; `documentFonts` gives its fonts to
+    /// the document that asked; `drop` does the first when the folder holds a document, else the
+    /// second for the active document.
+    fn import_folder(&mut self, request: &ImportRequest, files: Vec<ImportedFile>) -> Result<Value, String> {
+        let list: Vec<Value> = files.iter().map(|f| json!({"path": f.name, "base64": designcraft_engine::cmd::base64_encode(&f.bytes)})).collect();
+        let has_document =
+            files.iter().any(|f| opens_as_document(&f.name) && !f.name.rsplit(['/', '\\']).next().is_some_and(|n| n.starts_with("._")));
+        let folder = files.first().and_then(|f| f.name.split(['/', '\\']).next()).unwrap_or_default().to_string();
+        if request.purpose == "package" || (request.purpose == "drop" && has_document) {
+            return self.open_named_file("file.openPackage", json!({"files": list}), folder);
+        }
+        if request.purpose != "documentFonts" {
+            // A dropped folder of fonts: they join the active document's fonts.
+            return self.add_dropped_fonts(json!({"files": list}));
+        }
+        // The document that asked, which needn't be the active one any more.
+        let index = self.import_target_index(request)?;
+        let r = self.run("font.loadDocumentFonts", json!({"files": list, "index": index}))?;
+        let faces = r.get("documentFonts").and_then(Value::as_u64).unwrap_or(0);
+        let title = self.session.documents().get(index).map(|d| d.title()).unwrap_or_default();
+        self.status(
+            crate::i18n::tr(&self.ui.language, "{count} document fonts loaded for “{title}”")
+                .replace("{count}", &faces.to_string())
+                .replace("{title}", &title),
+        );
+        // Find Font, if open, lists the fonts again: the missing ones may be found now.
+        if let Some(d) = self.ui.dialog.as_mut().filter(|d| d.id == "findFont") {
+            d.fields.remove("_fonts");
+        }
+        Ok(r)
+    }
+
+    /// Fonts dropped on the window (`font.add`: font files, folders and zips of them) join the
+    /// active document's own fonts until DesignCraft quits; the status line says how many, or why
+    /// none.
+    pub(crate) fn add_dropped_fonts(&mut self, params: Value) -> Result<Value, String> {
+        let r = match self.run("font.add", params) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status(e.clone());
+                return Err(e);
+            }
+        };
+        let faces = r.get("faces").and_then(Value::as_u64).unwrap_or(0);
+        let skipped = r.get("warnings").and_then(Value::as_array).map_or(0, Vec::len);
+        let title = self.session.active().map(|d| d.title()).unwrap_or_default();
+        let mut text = crate::i18n::tr(&self.ui.language, "{count} fonts added to “{title}” until DesignCraft quits")
+            .replace("{count}", &faces.to_string())
+            .replace("{title}", &title);
+        if skipped > 0 {
+            text.push_str(&crate::i18n::tr(&self.ui.language, " ({count} files skipped)").replace("{count}", &skipped.to_string()));
+        }
+        self.status(text);
+        // Find Font, if open, lists the fonts again: the missing ones may be found now.
+        if let Some(d) = self.ui.dialog.as_mut().filter(|d| d.id == "findFont") {
+            d.fields.remove("_fonts");
+        }
+        Ok(r)
     }
 
     pub(crate) fn activate_import_target(&mut self, request: &ImportRequest) -> Result<(), String> {
+        let index = self.import_target_index(request)?;
+        self.run("file.activate", json!({"index": index}))?;
+        Ok(())
+    }
+
+    /// The index of the document `request` was made for; a message when it has closed.
+    pub(crate) fn import_target_index(&mut self, request: &ImportRequest) -> Result<usize, String> {
         let Some(index) = request.target.and_then(|uid| self.session.documents().iter().position(|d| d.uid == uid)) else {
             let message = "Import cancelled: the originating document has closed";
             self.status(crate::i18n::tr(&self.ui.language, message));
             return Err(message.into());
         };
-        self.run("file.activate", json!({"index": index}))?;
-        Ok(())
+        Ok(index)
     }
 
     pub(crate) fn cancel_pdf_import(&mut self) {
@@ -226,6 +331,7 @@ impl DesignApp {
             }
         }
         let Some(inbox) = self.services.inbox.clone() else { return };
+        self.import_folders(&inbox);
         let files = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let files = self.relink_from_inbox(files);
         // A browser delivers one Place's files together. Several go to the place cursor, even a
@@ -251,6 +357,9 @@ impl DesignApp {
                 shortcut_import::import_delivered(self, &file.bytes);
                 continue;
             }
+            // Fonts dropped while Find Font shows the missing ones are what it is waiting for.
+            let fonts_for_find_font = self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont")
+                && (designcraft_fonts::is_document_font_name(&file.name) || file.name.to_ascii_lowercase().ends_with(".zip"));
             let placing = matches!(file.request.purpose.as_str(), "place" | "drop");
             let mut group = vec![];
             if cursor_image(&file) {
@@ -281,7 +390,7 @@ impl DesignApp {
                 }
                 continue;
             }
-            if self.ui.dialog.is_some() {
+            if self.ui.dialog.is_some() && !fonts_for_find_font {
                 self.status(
                     crate::i18n::tr(&self.ui.language, "{name}: import cancelled while a dialog is open; choose the file again")
                         .replace("{name}", &file.name),
@@ -316,11 +425,22 @@ impl DesignApp {
             }
             return self.run("style.load", params);
         }
+        // Font files, or a zip of them, join the document the drop was meant for.
+        let zipped_package = designcraft_engine::cmd::is_zipped_package(&file.bytes);
+        if designcraft_fonts::is_document_font_name(&file.name) || (file.name.to_ascii_lowercase().ends_with(".zip") && !zipped_package) {
+            if file.request.target.is_some() {
+                self.activate_import_target(&file.request)?;
+            }
+            let b64 = designcraft_engine::cmd::base64_encode(&file.bytes);
+            return self.add_dropped_fonts(json!({"files": [{"path": file.name, "base64": b64}]}));
+        }
+        // A zipped package (a document with its Document Fonts) opens like the document.
         let layout = opens_as_document(&file.name)
             || matches!(
                 format,
                 Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::DesignCraftJson | craft_file_formats::Format::Idml)
-            );
+            )
+            || zipped_package;
         let place = file.request.purpose == "place"
             || (matches!(file.request.purpose.as_str(), "drop" | "open") && !layout && format != Some(craft_file_formats::Format::Ase));
         if place || format == Some(craft_file_formats::Format::Ase) || file.request.purpose == "swatches" {
@@ -408,6 +528,9 @@ impl DesignApp {
         if craft_file_formats::detect(path, &[]) == Some(craft_file_formats::Format::Ase) {
             return self.run("swatch.load", json!({"path": path}));
         }
+        if let Some(r) = self.open_dropped_fonts_or_package(path) {
+            return r;
+        }
         let document = opens_as_document(path)
             || (std::path::Path::new(path).extension().is_none()
                 && designcraft_engine::io::read_capped(path, designcraft_engine::cmd::DOCUMENT_SNIFF_BYTES)
@@ -449,6 +572,36 @@ impl DesignApp {
             *frame_free = false;
         }
         placed
+    }
+
+    /// A dropped font file, folder or zip: fonts join the active document's fonts (`font.add`); a
+    /// package folder opens its document (its Document Fonts load from beside it) and a zipped
+    /// package opens like one. `None`: not one of those.
+    fn open_dropped_fonts_or_package(&mut self, path: &str) -> Option<Result<Value, String>> {
+        let fonts = json!({"paths": [path]});
+        if designcraft_fonts::is_document_font_name(path) {
+            return Some(self.add_dropped_fonts(fonts));
+        }
+        if designcraft_engine::io::is_dir(path) {
+            // The document nearest the top, as a package keeps it.
+            let mut documents: Vec<String> = designcraft_engine::io::read_dir(path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path().to_string_lossy().into_owned())
+                .filter(|p| opens_as_document(p) && !std::path::Path::new(p).file_name().is_some_and(|n| n.to_string_lossy().starts_with("._")))
+                .collect();
+            documents.sort();
+            return Some(match documents.first() {
+                Some(doc) => self.open_file("file.open", json!({"path": doc})),
+                None => self.add_dropped_fonts(fonts),
+            });
+        }
+        if path.to_ascii_lowercase().ends_with(".zip") {
+            let package = designcraft_engine::io::read_capped(path, 1 << 30).is_ok_and(|b| designcraft_engine::cmd::is_zipped_package(&b));
+            return Some(if package { self.open_file("file.open", json!({"path": path})) } else { self.add_dropped_fonts(fonts) });
+        }
+        None
     }
 
     /// Queue files the operating system asked the app to open. They can arrive before the window
@@ -1797,5 +1950,219 @@ mod load_styles_tests {
         assert_eq!(app.session.active_index(), Some(0));
         assert_eq!(names(&app), (vec![], vec!["Lead".to_string()]));
         assert!(app.session.documents()[1].doc.styles.char_style("Lead").is_none());
+    }
+}
+
+/// Package folders handed over in a browser (`Services::pick_folder`, a dropped folder), which
+/// can't look beside a file: the package's document opens with its Document Fonts, and a folder
+/// gives its fonts to a document already open.
+#[cfg(test)]
+mod folder_tests {
+    use std::sync::{Arc, Mutex};
+
+    use designcraft_fonts::testing::font_with;
+    use serde_json::json;
+
+    use super::{DesignApp, ImportRequest, ImportedFile};
+    use crate::{Inbox, Services};
+
+    /// A `.designcraft` file whose text ("Hello") is set in `family`.
+    fn document_bytes(family: &str) -> Vec<u8> {
+        let mut s = designcraft_engine::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello"})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 5})).unwrap();
+        s.execute("type.char", &json!({"fontFamily": family, "fontStyle": "Regular"})).unwrap();
+        designcraft_engine::cmd::to_bytes(&s.doc().unwrap().doc).unwrap()
+    }
+
+    fn font(family: &str) -> Vec<u8> {
+        font_with(family, &['H', 'e', 'l', 'o']).unwrap()
+    }
+
+    /// An app whose folder picker hands over `folder` ((path, bytes)) each time it is asked.
+    fn app_with_folder(folder: Vec<(String, Vec<u8>)>) -> (DesignApp, Arc<Mutex<Vec<String>>>) {
+        let inbox: Inbox = Arc::default();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (sink, seen) = (inbox.clone(), asked.clone());
+        let services = Services {
+            inbox: Some(inbox),
+            pick_folder: Some(Box::new(move |request: ImportRequest| {
+                seen.lock().unwrap().push(request.purpose.clone());
+                sink.lock().unwrap().extend(folder.iter().map(|(name, bytes)| ImportedFile {
+                    request: request.clone(),
+                    name: name.clone(),
+                    bytes: bytes.clone(),
+                }));
+            })),
+            ..Default::default()
+        };
+        (DesignApp::new(designcraft_engine::Session::new(), services), asked)
+    }
+
+    fn missing(app: &mut DesignApp, family: &str) -> bool {
+        let l = app.session.execute("font.list", &json!({})).unwrap();
+        l.as_array().unwrap().iter().find(|f| f["family"] == family).unwrap_or_else(|| panic!("{family} in {l}"))["missing"] == true
+    }
+
+    /// File › Open Package Folder… (a browser only) opens the package's document with its fonts.
+    #[test]
+    fn a_package_folder_opens_with_its_fonts() {
+        const FAMILY: &str = "UI Package Folder Family";
+        let desktop = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+        assert!(!crate::menus::shown(&desktop, "app.openPackageFolder"), "the desktop looks beside the file itself");
+        let (mut app, asked) =
+            app_with_folder(vec![("Issue/Issue.designcraft".into(), document_bytes(FAMILY)), ("Issue/Document Fonts/f.ttf".into(), font(FAMILY))]);
+        assert!(crate::menus::shown(&app, "app.openPackageFolder"));
+        app.run("app.openPackageFolder", json!({})).unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["folder:package"]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 1, "{:?}", app.ui.dialog.as_ref().map(|d| &d.fields));
+        assert!(!missing(&mut app, FAMILY));
+    }
+
+    /// Find Font's Choose the Document's Folder… gives a document opened by itself the fonts of
+    /// its folder, and lists the fonts again.
+    #[test]
+    fn find_font_loads_the_document_folder_fonts() {
+        const FAMILY: &str = "UI Package Later Family";
+        let (mut app, asked) =
+            app_with_folder(vec![("Issue/Document Fonts/f.ttf".into(), font(FAMILY)), ("Issue/Links/a.png".into(), b"png".to_vec())]);
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        assert!(missing(&mut app, FAMILY));
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("findFont", json!({"onOpen": true, "_fonts": []})));
+        app.pick_folder("documentFonts").unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["folder:documentFonts"]);
+        app.drain_inbox();
+        assert!(!missing(&mut app, FAMILY), "{}", app.ui.status);
+        assert!(app.ui.status.contains("1 document fonts loaded"), "{}", app.ui.status);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert!(d.id == "findFont" && !d.fields.contains_key("_fonts"), "Find Font stays open and lists the fonts again");
+        assert!(!app.session.active().unwrap().is_dirty());
+    }
+
+    /// A dropped folder: a package opens; a folder of fonts goes to the open document; with no
+    /// document open, nothing happens but a message. A zipped package dropped opens too.
+    #[test]
+    fn dropped_folders_and_zips() {
+        const FAMILY: &str = "UI Package Drop Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let inbox = app.services.inbox.clone().unwrap();
+        let drop = |inbox: &Inbox, files: Vec<(&str, Vec<u8>)>| {
+            inbox.lock().unwrap().extend(files.into_iter().map(|(name, bytes)| ImportedFile {
+                request: ImportRequest { purpose: "folder:drop".into(), ..Default::default() },
+                name: name.into(),
+                bytes,
+            }));
+        };
+        drop(&inbox, vec![("Document Fonts/f.ttf", font(FAMILY))]);
+        app.drain_inbox();
+        assert!(app.session.documents().is_empty());
+        assert!(app.ui.status.contains("no document open"), "{}", app.ui.status);
+
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in [("Issue/Issue.designcraft", document_bytes(FAMILY)), ("Issue/Document Fonts/f.ttf", font(FAMILY))] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zip, &data).unwrap();
+        }
+        let zipped = zip.finish().unwrap().into_inner();
+        inbox.lock().unwrap().push(ImportedFile {
+            request: ImportRequest { purpose: "drop".into(), ..Default::default() },
+            name: "Issue.zip".into(),
+            bytes: zipped,
+        });
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 1, "the zipped package opens");
+        assert!(!missing(&mut app, FAMILY));
+
+        drop(&inbox, vec![("Issue/Issue.designcraft", document_bytes(FAMILY)), ("Issue/Document Fonts/f.ttf", font(FAMILY))]);
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 2, "the dropped package folder opens");
+        assert!(!missing(&mut app, FAMILY));
+    }
+
+    /// Fonts dropped on the desktop window join the active document's fonts: a font file, a
+    /// folder of them, a zip of them. A dropped package folder opens its document instead, with
+    /// the Document Fonts beside it.
+    #[test]
+    fn fonts_dropped_on_the_desktop_window() {
+        const FAMILY: &str = "UI Dropped Desktop Family";
+        const PACKAGED: &str = "UI Dropped Package Family";
+        let dir = tempfile::tempdir().unwrap();
+        let font_path = dir.path().join("f.ttf");
+        std::fs::write(&font_path, font(FAMILY)).unwrap();
+        let fonts_zip = dir.path().join("fonts.zip");
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("fonts/f.ttf", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, &font(FAMILY)).unwrap();
+        std::fs::write(&fonts_zip, zip.finish().unwrap().into_inner()).unwrap();
+        let package = dir.path().join("Issue");
+        std::fs::create_dir_all(package.join("Document Fonts")).unwrap();
+        std::fs::write(package.join("Issue.designcraft"), document_bytes(PACKAGED)).unwrap();
+        std::fs::write(package.join("Document Fonts").join("p.ttf"), font(PACKAGED)).unwrap();
+
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+        assert!(app.open_dropped(&font_path.to_string_lossy()).is_err(), "no document to add it to");
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        assert!(missing(&mut app, FAMILY));
+        app.open_dropped(&font_path.to_string_lossy()).unwrap();
+        assert!(!missing(&mut app, FAMILY));
+        assert!(app.ui.status.contains("1 fonts added"), "{}", app.ui.status);
+        assert!(!app.session.active().unwrap().is_dirty());
+        app.open_dropped(&fonts_zip.to_string_lossy()).unwrap();
+        assert!(app.ui.status.contains("1 fonts added"), "a zip of fonts: {}", app.ui.status);
+        // A package folder opens its document, its fonts beside it.
+        app.open_dropped(&package.to_string_lossy()).unwrap();
+        assert_eq!(app.session.documents().len(), 2);
+        assert!(!missing(&mut app, PACKAGED));
+    }
+
+    /// In a browser, a dropped font file joins the document the drop was meant for.
+    #[test]
+    fn a_font_dropped_in_a_browser_joins_the_document() {
+        const FAMILY: &str = "UI Dropped Web Family";
+        let (mut app, _) = app_with_folder(Vec::new());
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "Issue.designcraft", "base64": b64})).unwrap();
+        let request = app.import_request("drop");
+        app.services.inbox.clone().unwrap().lock().unwrap().push(ImportedFile { request, name: "f.otf".into(), bytes: font(FAMILY) });
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("findFont"), "the missing font is shown");
+        app.drain_inbox();
+        assert!(!missing(&mut app, FAMILY), "{}", app.ui.status);
+        assert_eq!(app.session.documents().len(), 1, "not placed, not opened");
+        assert!(!app.ui.dialog.as_ref().unwrap().fields.contains_key("_fonts"), "Find Font lists the fonts again");
+    }
+
+    /// Two folders handed over before the inbox is read stay two folders: each package opens.
+    #[test]
+    fn two_folders_handed_over_at_once_stay_two() {
+        const FAMILY: &str = "UI Package Twice Family";
+        let (mut app, _) =
+            app_with_folder(vec![("Issue/Issue.designcraft".into(), document_bytes(FAMILY)), ("Issue/Document Fonts/f.ttf".into(), font(FAMILY))]);
+        app.run("app.openPackageFolder", json!({})).unwrap();
+        app.run("app.openPackageFolder", json!({})).unwrap();
+        app.drain_inbox();
+        assert_eq!(app.session.documents().len(), 2, "{}", app.ui.status);
+    }
+
+    /// Fonts from Find Font's folder go to the document that asked, and the document active when
+    /// they arrive stays active.
+    #[test]
+    fn find_font_folder_fonts_go_to_the_document_that_asked() {
+        const FAMILY: &str = "UI Package Asked Family";
+        let (mut app, _) = app_with_folder(vec![("Issue/Document Fonts/f.ttf".into(), font(FAMILY))]);
+        let b64 = designcraft_engine::cmd::base64_encode(&document_bytes(FAMILY));
+        app.run("file.openBytes", json!({"name": "A.designcraft", "base64": b64})).unwrap();
+        app.pick_folder("documentFonts").unwrap();
+        // Another document is opened while the folder is still being read.
+        app.run("file.openBytes", json!({"name": "B.designcraft", "base64": b64})).unwrap();
+        app.drain_inbox();
+        assert_eq!(app.session.active_index(), Some(1), "B stays active");
+        assert!(missing(&mut app, FAMILY), "B has no fonts");
+        assert!(app.ui.status.contains("“A”"), "{}", app.ui.status);
+        app.run("file.activate", json!({"index": 0})).unwrap();
+        assert!(!missing(&mut app, FAMILY), "A has them");
     }
 }
