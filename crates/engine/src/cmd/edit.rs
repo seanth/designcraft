@@ -278,6 +278,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut doc = e.doc;
             super::rulers::keep_zero_point(&st.doc, &mut doc);
             super::file::keep_font_scope(&st.doc, &mut doc);
+            super::file::keep_title(&st.doc, &mut doc);
             st.doc = doc;
             st.selection = e.selection;
             st.bump_revision();
@@ -292,6 +293,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut doc = e.doc;
             super::rulers::keep_zero_point(&st.doc, &mut doc);
             super::file::keep_font_scope(&st.doc, &mut doc);
+            super::file::keep_title(&st.doc, &mut doc);
             st.doc = doc;
             st.selection = e.selection;
             st.bump_revision();
