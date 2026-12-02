@@ -151,6 +151,10 @@ pub const FOOTNOTE_MARKS_STYLE: &str = "style";
 /// with room for the field names and the rest of the value.
 pub const MAX_FOOTNOTE_MARKS_LABEL: usize =
     1024 + designcraft_doc::MAX_CUSTOM_MARKS * (64 + 6 * (designcraft_doc::MAX_MARK_CHARS + designcraft_doc::MAX_MARK_STYLE_CHARS));
+/// The document label (a designmap `KeyValuePair`) that keeps nested footnotes whole: InDesign
+/// has no footnotes in footnotes, so its footnotes hold them written out (marks and forced line
+/// breaks), and DesignCraft puts them back from this label.
+pub const NESTED_FOOTNOTES_LABEL: &str = "designcraft.nestedFootnotes";
 
 pub const PARA_BUILTINS: &[(&str, &str)] = &[("[No Paragraph Style]", "$ID/[No paragraph style]"), ("[Basic Paragraph]", "$ID/NormalParagraphStyle")];
 pub const CHAR_BUILTINS: &[(&str, &str)] = &[("[None]", "$ID/[No character style]")];
