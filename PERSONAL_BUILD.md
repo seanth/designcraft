@@ -4,10 +4,10 @@
 which are not upstream yet. This file lives only on this branch. Update it whenever something is
 added, or whenever upstream merges one of these items and it can be dropped from here.
 
-Last updated: 2026-12-02. Based on upstream `main` at `128e042`.
+Last updated: 2026-12-03. Based on upstream `main` at `120b46e`.
 
 `personal` is rebuilt from upstream `main` whenever upstream merges something it carried
-(2026-10-13, 14, 15, 16, 28, 30, 31, 2026-11-08, 2026-11-14, 2026-11-20, 2026-11-27 and 2026-12-02). Each rebuild is joined to the previous `personal` history with a
+(2026-10-13, 14, 15, 16, 28, 30, 31, 2026-11-08, 2026-11-14, 2026-11-20, 2026-11-27 and 2026-12-02; on 2026-12-03 `main` was merged in instead). Each rebuild is joined to the previous `personal` history with a
 merge that keeps the new content, so `git pull` still works and nothing needs a reset.
 
 ## How the branches fit together
@@ -24,7 +24,7 @@ merge that keeps the new content, so `git pull` still works and nothing needs a 
 | `text-frame-column-guides` | Upstream `main` + text frames show their column guides and inset box. Issue [#2398](https://github.com/storytold/designcraft/issues/2398), PR [#3356](https://github.com/storytold/designcraft/pull/3356) (2026-11-29). |
 | `drop-fonts` | `web-document-fonts` + fonts dropped on the window (files, folders, zips) join the active document's fonts until quit. Builds on `web-document-fonts` (updated to its review fixes 2026-11-08; dropped folders and zips read within the same limits; 2026-11-14 to its merge of main). Not yet offered upstream. |
 
-Each branch is based on upstream `main` and merged into `personal` from there. On 2026-10-28 every branch took in upstream 0.14.0, whose clean-up split many large files into modules (`menus.rs`, `canvas.rs`, `ui-egui/src/lib.rs`, IDML import and export, PDF export, `cmd/file.rs`); each branch's change was carried into the new files. On 2026-12-02 the branches took in upstream `main` again for this rebuild: #3248 moved the dialogs onto the craft UI framework, so `custom-footnote-symbols` (Footnote Options › Custom…), `flexible-word-spacing` (Preferences › Composition), `web-document-fonts` (Find Font's Choose the Document's Folder…) and `drop-fonts` (Find Font's drop hint) had their dialog code carried into the new form files, each with a form test. Those merges are local and in `personal` only: the PR branches on GitHub aren't updated until a reviewer asks (AGENTS rule 37). Never open an
+Each branch is based on upstream `main` and merged into `personal` from there. On 2026-10-28 every branch took in upstream 0.14.0, whose clean-up split many large files into modules (`menus.rs`, `canvas.rs`, `ui-egui/src/lib.rs`, IDML import and export, PDF export, `cmd/file.rs`); each branch's change was carried into the new files. On 2026-12-02 the branches took in upstream `main` again for this rebuild: #3248 moved the dialogs onto the craft UI framework, so `custom-footnote-symbols` (Footnote Options › Custom…), `flexible-word-spacing` (Preferences › Composition), `web-document-fonts` (Find Font's Choose the Document's Folder…) and `drop-fonts` (Find Font's drop hint) had their dialog code carried into the new form files, each with a form test. On 2026-12-03 every branch took in upstream `main` (`120b46e`) again, and `personal` took in `main` and each branch. Never open an
 upstream PR from `personal` or `main`. Every branch above passes the checks on its own.
 
 To bring in new upstream work: **Sync fork** on `main`, then merge `main` into `personal`.
@@ -70,6 +70,7 @@ storage, as the desktop app keeps `prefs.json`. You reported your builds working
 
 | Item | Upstream |
 |---|---|
+| Scripts shelf tests pass without craft-fonts (ours, `scripts-shelf-glyphs-without-craft-fonts`) | [#3479](https://github.com/storytold/designcraft/pull/3479), 2026-12-03; fixes [#3445](https://github.com/storytold/designcraft/issues/3445). Terra854's [#3454](https://github.com/storytold/designcraft/pull/3454), which skipped only the glyph check, was closed in its favour |
 | View follows the caret (ours, `view-follows-caret`) | [#3451](https://github.com/storytold/designcraft/pull/3451), 2026-12-02; closes [#3405](https://github.com/storytold/designcraft/issues/3405). Review fixes before merge: only the caret's move scrolls (not Select All), and only the pane with the keyboard |
 | Inline images selected and resized with the Selection tool (ours, `inline-object-select`) | [#1195](https://github.com/storytold/designcraft/pull/1195), 2026-12-01 |
 | Type tool: a click on empty page or pasteboard deselects (ours, `type-tool-deselect`) | [#3358](https://github.com/storytold/designcraft/pull/3358), 2026-11-30; closes [#3357](https://github.com/storytold/designcraft/issues/3357) |
@@ -106,7 +107,6 @@ storage, as the desktop app keeps `prefs.json`. You reported your builds working
   Mono): browsers don't let pages read installed fonts. Options discussed 2026-10-15 (load font
   files into the page; Chrome's Local Font Access); none built yet.
 - **Copying objects between DesignCraft and other apps** isn't supported. Text copy and paste works.
-- **Two Scripts shelf tests fail in a build without craft-fonts** (on upstream `main` too): [#3445](https://github.com/storytold/designcraft/issues/3445). Terra854's [#3454](https://github.com/storytold/designcraft/pull/3454) skips the glyph check but still fails on Linux; ours, [#3479](https://github.com/storytold/designcraft/pull/3479), also lets the missing glyphs draw as boxes. This machine's checks list those two as the only failures.
 - **The `designcraft-ui-egui` library tests run out of memory in one process** on a 7 GB machine (on upstream `main` too). The checks here run them in batches, and a batch that runs out one test per process.
 
 - **Inline-picture lines are taller than InDesign's**: DesignCraft adds the part of an inline picture below the baseline (a negative Y offset) to the line's height; InDesign doesn't (its line is the picture's height above the baseline + 2.8 pt here). Def-e-nish page 7: 14 pt more space above the Flukemunschelfen picture.
