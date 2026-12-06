@@ -1,7 +1,7 @@
 //! Type › Insert Endnote and Document Endnote Options. Endnote text lives with its reference;
 //! the endnote frame (made on a new last page with the first endnote) lists them all.
 
-use designcraft_doc::{ParaFormat, SpreadRef, StoryId};
+use designcraft_doc::{ParaFormat, SpreadRef, StoryId, TextSel};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, has_text, ok};
@@ -129,10 +129,13 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             .insert_endnote(at, &text, ParaFormat { style, ..Default::default() })
             .ok_or_else(|| bad(ID, "the story's endnotes don't match its references"))?;
         d.adjust_text_ranges(ts.story, at..at, designcraft_doc::ENDNOTE_REF.len_utf8());
+        // The caret goes to the end of the new endnote's text in the endnote frame, as the frame will show it once this
+        // edit has generated it again; without a frame to show it, after the reference.
         let caret = at + designcraft_doc::ENDNOTE_REF.len_utf8();
-        if let Some(t) = &mut sel.text {
-            (t.anchor, t.focus) = (caret, caret);
-        }
+        sel.text = match (d.endnote_story, d.endnote_frame_span(ts.story, id)) {
+            (Some(esid), Some(r)) => Some(TextSel { story: esid, anchor: r.end, focus: r.end, frame: None, cell: None }),
+            _ => Some(TextSel { anchor: caret, focus: caret, ..ts }),
+        };
         Ok(json!({"story": ts.story.0, "id": id, "frame": frame}))
     })
 }
@@ -142,6 +145,7 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+    use designcraft_doc::StoryId;
 
     #[test]
     fn endnotes_number_through_the_document_and_fill_the_endnote_frame() {
@@ -176,6 +180,105 @@ mod tests {
         assert_eq!(d.stories[&sid].text.matches(designcraft_doc::ENDNOTE_REF).count(), 1);
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.stories[&esid].text, "Notes\ni\tEarlier.\nii\tEdited.");
+    }
+
+    /// Italics and character styles applied to endnote text in the endnote frame stay there
+    /// through later edits (#1398).
+    #[test]
+    fn formatting_applied_in_the_endnote_frame_is_kept() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "See Moby-Dick, passim."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("endnote.insert", &json!({"text": "Earlier."})).unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let text = s.doc().unwrap().doc.stories[&esid].text.clone();
+        assert_eq!(text, "Endnotes\n1\tEarlier.\n2\tSee Moby-Dick, passim.");
+        let at = |w: &str| text.find(w).unwrap();
+        let (moby, passim) = (at("Moby-Dick"), at("passim"));
+        s.execute("text.select", &json!({"story": esid.0, "anchor": moby, "focus": moby + "Moby-Dick".len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"fontStyle": "Italic"}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Foreign", "chars": {"fontStyle": "Italic"}})).unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": passim, "focus": passim + "passim".len()})).unwrap();
+        s.execute("style.character.apply", &json!({"name": "Foreign"})).unwrap();
+        // Another edit rebuilds the endnote frame.
+        s.execute("endnote.options", &json!({"heading": "Notes"})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        let note = &d.stories[&sid].endnote(r["id"].as_u64().unwrap()).unwrap().text;
+        let style_of = |f: &designcraft_doc::CharFormat| serde_json::to_value(&f.over).unwrap()["fontStyle"].clone();
+        assert_eq!(style_of(note.char_format_of(4)), json!("Italic"), "direct italic kept in the endnote");
+        assert_eq!(style_of(note.char_format_of(0)), serde_json::Value::Null, "the rest stays roman");
+        assert_eq!(note.char_format_of(15).style, "Foreign", "character style kept in the endnote");
+        let shown = &d.stories[&esid];
+        assert_eq!(shown.text, "Notes\n1\tEarlier.\n2\tSee Moby-Dick, passim.");
+        assert_eq!(style_of(shown.char_format_of(shown.text.find("Moby").unwrap())), json!("Italic"));
+        assert_eq!(shown.char_format_of(shown.text.find("passim").unwrap()).style, "Foreign");
+        assert_eq!(style_of(shown.char_format_of(shown.text.find("Earlier").unwrap())), serde_json::Value::Null);
+        // Undo takes the character style back off.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let note = &d.stories[&sid].endnote(r["id"].as_u64().unwrap()).unwrap().text;
+        assert_ne!(note.char_format_of(15).style, "Foreign");
+    }
+
+    /// Insert Endnote puts the caret at the end of the new endnote's text in the endnote frame, and what is typed,
+    /// deleted or pasted there goes into the endnote, so the frame, generated again from the endnotes, keeps it (#3525).
+    /// An endnote of two paragraphs shows as one line, and an edit after its return lands after it. Edits to the
+    /// generated number, separator and heading, and text holding marks an endnote can't hold, are dropped. Undo takes
+    /// typing back out of the endnote.
+    #[test]
+    fn text_typed_in_the_endnote_frame_goes_into_the_endnote() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        let body = a["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": body, "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "First"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let note = |s: &Session| s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        let shown = |s: &Session| s.doc().unwrap().doc.stories[&esid].text.clone();
+        let sel = s.doc().unwrap().selection.text.unwrap();
+        assert_eq!((sel.story, sel.anchor, sel.focus), (esid, shown(&s).len(), shown(&s).len()), "the caret ends the new endnote");
+        // Typed at the caret.
+        s.execute("text.insert", &json!({"text": " source"})).unwrap();
+        assert_eq!((note(&s).as_str(), shown(&s).as_str()), ("First source", "Endnotes\n1\tFirst source"));
+        // Replaced and deleted inside it.
+        let at = shown(&s).find("First").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + "First".len()})).unwrap();
+        s.execute("text.insert", &json!({"text": "Main"})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        assert_eq!(note(&s), "Mai source");
+        // Typed into the number or the heading: dropped by the frame's rebuild, the endnote unchanged.
+        for at in [shown(&s).find('1').unwrap(), 2] {
+            s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at})).unwrap();
+            s.execute("text.insert", &json!({"text": "X"})).unwrap();
+            assert_eq!((note(&s).as_str(), shown(&s).as_str()), ("Mai source", "Endnotes\n1\tMai source"));
+        }
+        // An endnote holding a footnote reference or an anchored object isn't made by typing.
+        let end = shown(&s).len();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": end, "focus": end})).unwrap();
+        s.execute("text.insert", &json!({"text": format!("x{}", designcraft_doc::FOOTNOTE_REF)})).unwrap();
+        assert_eq!(note(&s), "Mai source");
+        // Two paragraphs show as one line; typed after the return, the text goes after it.
+        s.execute("endnote.edit", &json!({"story": sid.0, "id": id, "text": "One\nTwo"})).unwrap();
+        assert_eq!(shown(&s), "Endnotes\n1\tOne Two");
+        let at = shown(&s).find("Two").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at})).unwrap();
+        s.execute("text.insert", &json!({"text": "and "})).unwrap();
+        assert_eq!((note(&s).as_str(), shown(&s).as_str()), ("One\nand Two", "Endnotes\n1\tOne and Two"));
+        // Undo takes it back out.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!((note(&s).as_str(), shown(&s).as_str()), ("One\nTwo", "Endnotes\n1\tOne Two"));
+        // A second endnote goes in from the body again.
+        s.execute("text.select", &json!({"story": body, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("endnote.insert", &json!({"text": "Earlier"})).unwrap();
+        s.execute("text.insert", &json!({"text": "!"})).unwrap();
+        assert_eq!(shown(&s), "Endnotes\n1\tEarlier!\n2\tOne Two");
     }
 
     #[test]
