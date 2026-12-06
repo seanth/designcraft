@@ -4281,7 +4281,7 @@ fn export_options_fixture(graphic: &str, oval: &str) -> Vec<u8> {
 /// Each item's alt text and whether it is decorative (an artifact).
 fn alt_texts(d: &Document) -> Vec<(String, bool)> {
     let mut out = Vec::new();
-    fn walk(items: &[std::sync::Arc<designcraft_doc::Item>], out: &mut Vec<(String, bool)>) {
+    fn walk<'a>(items: impl IntoIterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>, out: &mut Vec<(String, bool)>) {
         for it in items {
             out.push((it.alt_text.clone(), it.export_options.artifact));
             if let designcraft_doc::Content::Group { items } = &it.content {
@@ -6160,7 +6160,7 @@ fn rewrite_part(bytes: &[u8], name: &str, f: impl Fn(String) -> String) -> Vec<u
         let mut e = z.by_index(i).unwrap();
         let mut text = String::new();
         e.read_to_string(&mut text).unwrap();
-        let n = e.name().to_string();
+        let n = e.name().unwrap().to_string();
         if n != "mimetype" {
             let text = if n == name { f(text) } else { text };
             parts.push((n, text));
@@ -6361,7 +6361,7 @@ fn rewrite_parts(bytes: &[u8], prefix: &str, from: &str, to: &str) -> Vec<u8> {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for i in 0..z.len() {
         let mut f = z.by_index(i).unwrap();
-        let name = f.name().to_string();
+        let name = f.name().unwrap().to_string();
         let mut data = Vec::new();
         f.read_to_end(&mut data).unwrap();
         if name.starts_with(prefix) {
