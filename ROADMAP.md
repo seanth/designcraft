@@ -415,6 +415,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 ## Progress log
 
+- **2026-12-06** · Hidden characters follow type on a path (#3779): the space, tab and end-of-story marks are mapped onto the path, as the glyphs, caret and selection already were, instead of sitting where the text would be set straight. No readiness percentage change.
 - **2026-12-03** · `preflight.run {inkLimit}` reports the areas whose total ink is over the limit, such as a 400% rich black or a [Registration] fill (#2950): each spread is separated at 72 dpi as `ink.separations` separates it, and each area is a warning with its highest total, its size and its page. It runs only when the limit is given, not in the live Preflight panel. No readiness percentage change.
 - **2026-12-02** · Endnotes are written where they're shown (#3525): Insert Endnote puts the caret at the end of the new endnote in the endnote frame, and text typed, deleted or pasted in an endnote's entry there goes into the endnote, so the frame, generated again from the endnotes, keeps it. Edits to the generated number, separator and heading are dropped as before. Builds on #2716. No readiness percentage change.
 - **2026-11-30** · The view follows the caret (#3405): when typing, the arrow keys, undo or a command such as Insert Footnote takes the caret to where its line isn't in view, the view scrolls just enough to show the whole line, keeping zoom, as in InDesign. Scrolling away by hand, or showing another document, doesn't pull the view back. No readiness percentage change.
