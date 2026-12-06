@@ -288,13 +288,12 @@ fn fonts_in_zip(bytes: &[u8], limits: FontLimits) -> (Vec<(String, Vec<u8>)>, Ve
     if z.len() > MAX_PACKAGE_FILES {
         return (Vec::new(), vec![format!("too many files in the zip ({}; at most {MAX_PACKAGE_FILES})", z.len())]);
     }
-    let names: Vec<String> = z
-        .file_names()
+    let names: Vec<String> = zip_names(&z)
+        .into_iter()
         .filter(|n| {
             let p = parts(n);
             is_document_font_name(n) && !p.iter().any(|c| c.eq_ignore_ascii_case("__MACOSX")) && !p.last().is_some_and(|l| l.starts_with("._"))
         })
-        .map(str::to_string)
         .collect();
     read_fonts(&mut z, names.iter().map(String::as_str).collect(), limits)
 }
