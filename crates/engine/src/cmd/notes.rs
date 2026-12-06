@@ -533,6 +533,14 @@ mod tests {
         let list = s.execute("footnote.list", &json!({"story": sid.0})).unwrap();
         let rows: Vec<(u64, Option<u64>)> = list.as_array().unwrap().iter().map(|r| (r["id"].as_u64().unwrap(), r["parent"].as_u64())).collect();
         assert_eq!(rows, [(a, None), (c, Some(a)), (e, Some(c)), (b, None)]);
+        // Each nested note says where it is laid out: on its note's page, below that note.
+        let rows = list.as_array().unwrap();
+        let top = |i: usize| rows[i]["bounds"][1].as_f64().unwrap();
+        let bottom = |i: usize| rows[i]["bounds"][3].as_f64().unwrap();
+        for (child, parent) in [(1, 0), (2, 1)] {
+            assert_eq!(rows[child]["page"], rows[parent]["page"], "{rows:?}");
+            assert!(top(child) >= bottom(parent) - 1e-6, "row {child} isn't below row {parent}: {rows:?}");
+        }
         // Go to Reference from a nested note: the caret goes into the note it's in.
         s.execute("footnote.goToReference", &json!({})).unwrap();
         let t = s.doc().unwrap().selection.text.unwrap();
