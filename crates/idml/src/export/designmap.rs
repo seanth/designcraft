@@ -18,7 +18,6 @@ impl<'a> Ex<'a> {
             &d.layers.first().map(|l| uid(l.id.0)).unwrap_or_else(|| "n".into()),
         ));
         // Settings InDesign has no place for, kept as document labels it carries along.
-        // One Label holds them all.
         let mut label = El::new("Label");
         if let Some(c) = d.footnote_options.custom()
             && let Some(json) = footnote_marks_label(c, d.footnote_options.style)

@@ -10,6 +10,7 @@
 //! (Type › Document Footnote Options). Besides the built-in numbering styles, the marks can be a
 //! sequence the user defines ([`CustomMarks`]), each mark any text with its own character style.
 //!
+//!
 //! Footnotes nest: a footnote's text can hold footnote references of its own, down to
 //! [`MAX_NOTE_DEPTH`] levels (InDesign can't do this). A nested note is printed under the note it
 //! comes from and numbered in reading order. Footnote ids are unique across a story and all its
