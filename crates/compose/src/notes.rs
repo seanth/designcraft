@@ -263,6 +263,7 @@ impl Notes {
                 placed: Vec::new(),
                 note_numbers: Some(Arc::clone(&nested)),
                 starts: opts.starts.clone(),
+                cell: false,
             };
             let cs = crate::compose(doc, story, std::slice::from_ref(&spec), &nopts);
             let lines = cs.frames.first().map(|ft| ft.lines.as_slice()).unwrap_or_default();
