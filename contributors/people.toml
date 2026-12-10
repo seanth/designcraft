@@ -94,6 +94,10 @@ sync_github_name = true
 
 [people.seanth]
 display_name = "seanth"
+
+[people.ashokram-si]
+real_name = "Ashok Ram"
+
 [people.AlPaka1234]
 real_name = "Christian Holtbrügger"
 
