@@ -18,7 +18,9 @@ use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Se
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::choice::{Checkbox, Segmented};
-use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::{
+    Bind, Entry, Gap, LeastHeight, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout::empty_cell;
@@ -33,7 +35,7 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 /// Document › Footnote Options.
-pub(crate) const FOOTNOTE_OPTIONS: Form = Form::new(footnote_options);
+pub(crate) const FOOTNOTE_OPTIONS: Form = Form::new(footnote_options).opens_at_width();
 /// Type › Paragraph Rules.
 pub(crate) const PARAGRAPH_RULES: Form = Form::new(paragraph_rules);
 /// Type › Justification.
@@ -554,63 +556,92 @@ fn footnote_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
         if let Some(next) = tabs(ui, "footnote", &tr("Footnote Options"), tab, &tab_list) {
             d.fields.insert("tab".into(), json!(next));
         }
-        if tab == "layout" {
-            GroupBox::new(tr("Spacing Options"), None).id_salt("footnote_spacing_box").show(ui, |ui, _| {
-                FieldGroup::new(tr("Spacing Options")).id_salt("footnote_spacing").show(ui, |ui, _| {
-                    for (key, caption) in [("spaceBefore", "Minimum Space Before First Footnote:"), ("spaceBetween", "Space Between Footnotes:")] {
-                        field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+        // The dialog keeps one size whichever tab is shown: the page is as tall as the tallest page drawn so far, and at
+        // least FOOTNOTE_PAGE_HEIGHT, so OK and Cancel stay put; what is more than that (Custom… numbering's marks) scrolls.
+        let tallest = egui::Id::unique("footnote_options_page_height");
+        let held: f32 = ui.data(|data| data.get_temp(tallest)).unwrap_or(0.0);
+        let room = held.max(FOOTNOTE_PAGE_HEIGHT);
+        Row::new().id_salt("footnote_options_room").fill_width().least_height(LeastHeight::Points(room)).show(ui, |ui, _| {
+            Stack::new().id_salt("footnote_options_scroll").fill_width().scroll(Scroll::vertical()).room_height(room).show(ui, |ui, _| {
+                let page = Stack::new().id_salt("footnote_options_page").fill_width().show(ui, |ui, _| {
+                    if tab == "layout" {
+                        GroupBox::new(tr("Spacing Options"), None).id_salt("footnote_spacing_box").show(ui, |ui, _| {
+                            FieldGroup::new(tr("Spacing Options")).id_salt("footnote_spacing").show(ui, |ui, _| {
+                                for (key, caption) in
+                                    [("spaceBefore", "Minimum Space Before First Footnote:"), ("spaceBetween", "Space Between Footnotes:")]
+                                {
+                                    field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+                                }
+                            });
+                        });
+                        GroupBox::new(tr("First Baseline"), None).id_salt("footnote_baseline_box").show(ui, |ui, _| {
+                            FieldGroup::new(tr("First Baseline")).id_salt("footnote_baseline").show(ui, |ui, _| {
+                                field(ui, &tr("Offset:"), "firstBaseline", |ui| choice(ui, d, &a, "firstBaseline", &tr("Offset:"), &baselines, true));
+                                field(ui, &tr("Min:"), "firstBaselineMin", |ui| text(ui, d, &a, "firstBaselineMin", &tr("Min:"), true));
+                            });
+                        });
+                        check(ui, d, &a, "spanColumns", &tr("Span Footnotes Across Columns"), true);
+                        GroupBox::new(tr("Rule Above"), None).id_salt("footnote_rule_box").show(ui, |ui, _| {
+                            check(ui, d, &a, "rule.on", &tr("Rule On"), true);
+                            FieldGroup::new(tr("Rule Above")).id_salt("footnote_rule").show(ui, |ui, _| {
+                                field(ui, &tr("Weight:"), "rule.weight", |ui| text(ui, d, &a, "rule.weight", &tr("Weight:"), true));
+                                field(ui, &tr("Color:"), "rule.color", |ui| choice(ui, d, &a, "rule.color", &tr("Color:"), &swatches, true));
+                                for (key, caption) in [("rule.width", "Width:"), ("rule.offset", "Offset:"), ("rule.leftIndent", "Left Indent:")] {
+                                    field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+                                }
+                            });
+                        });
+                        return;
                     }
+                    // One group over the three boxes: their labels share one column, so the fields line up from box to box.
+                    FieldGroup::new(tr("Numbering and Formatting")).id_salt("footnote_fields").show(ui, |ui, _| {
+                        GroupBox::new(tr("Numbering"), None).id_salt("footnote_numbering_box").show(ui, |ui, _| {
+                            field(ui, &tr("Style:"), "style", |ui| choice(ui, d, &a, "style", &tr("Style:"), &styles, true));
+                            field(ui, &tr("Start at:"), "startAt", |ui| text(ui, d, &a, "startAt", &tr("Start at:"), true));
+                            field(ui, &tr("Restart Numbering Every:"), "restart", |ui| {
+                                choice(ui, d, &a, "restart", &tr("Restart Numbering Every:"), &restarts, true)
+                            });
+                            field(ui, &tr("Show Prefix/Suffix in:"), "affixIn", |ui| {
+                                choice(ui, d, &a, "affixIn", &tr("Show Prefix/Suffix in:"), &affixes, true)
+                            });
+                            for (key, caption) in [("prefix", "Prefix:"), ("suffix", "Suffix:")] {
+                                field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+                            }
+                        });
+                        if custom {
+                            custom_marks(ui, d, &a, lang, &char_styles);
+                        }
+                        GroupBox::new(tr("Footnote Reference Number in Text"), None).id_salt("footnote_reference_box").show(ui, |ui, _| {
+                            field(ui, &tr("Position:"), "refPosition", |ui| choice(ui, d, &a, "refPosition", &tr("Position:"), &positions, true));
+                            field(ui, &tr("Character Style:"), "refCharStyle", |ui| {
+                                choice(ui, d, &a, "refCharStyle", &tr("Character Style:"), &char_styles, true)
+                            });
+                        });
+                        GroupBox::new(tr("Footnote Formatting"), None).id_salt("footnote_formatting_box").show(ui, |ui, _| {
+                            field(ui, &tr("Paragraph Style:"), "paraStyle", |ui| {
+                                choice(ui, d, &a, "paraStyle", &tr("Paragraph Style:"), &para_styles, true)
+                            });
+                            field(ui, &tr("Separator:"), "separator", |ui| text(ui, d, &a, "separator", &tr("Separator:"), true));
+                        });
+                    });
                 });
-            });
-            GroupBox::new(tr("First Baseline"), None).id_salt("footnote_baseline_box").show(ui, |ui, _| {
-                FieldGroup::new(tr("First Baseline")).id_salt("footnote_baseline").show(ui, |ui, _| {
-                    field(ui, &tr("Offset:"), "firstBaseline", |ui| choice(ui, d, &a, "firstBaseline", &tr("Offset:"), &baselines, true));
-                    field(ui, &tr("Min:"), "firstBaselineMin", |ui| text(ui, d, &a, "firstBaselineMin", &tr("Min:"), true));
-                });
-            });
-            check(ui, d, &a, "spanColumns", &tr("Span Footnotes Across Columns"), true);
-            GroupBox::new(tr("Rule Above"), None).id_salt("footnote_rule_box").show(ui, |ui, _| {
-                check(ui, d, &a, "rule.on", &tr("Rule On"), true);
-                FieldGroup::new(tr("Rule Above")).id_salt("footnote_rule").show(ui, |ui, _| {
-                    field(ui, &tr("Weight:"), "rule.weight", |ui| text(ui, d, &a, "rule.weight", &tr("Weight:"), true));
-                    field(ui, &tr("Color:"), "rule.color", |ui| choice(ui, d, &a, "rule.color", &tr("Color:"), &swatches, true));
-                    for (key, caption) in [("rule.width", "Width:"), ("rule.offset", "Offset:"), ("rule.leftIndent", "Left Indent:")] {
-                        field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
-                    }
-                });
-            });
-            return;
-        }
-        // One group over the three boxes: their labels share one column, so the fields line up from box to box.
-        FieldGroup::new(tr("Numbering and Formatting")).id_salt("footnote_fields").show(ui, |ui, _| {
-            GroupBox::new(tr("Numbering"), None).id_salt("footnote_numbering_box").show(ui, |ui, _| {
-                field(ui, &tr("Style:"), "style", |ui| choice(ui, d, &a, "style", &tr("Style:"), &styles, true));
-                field(ui, &tr("Start at:"), "startAt", |ui| text(ui, d, &a, "startAt", &tr("Start at:"), true));
-                field(ui, &tr("Restart Numbering Every:"), "restart", |ui| {
-                    choice(ui, d, &a, "restart", &tr("Restart Numbering Every:"), &restarts, true)
-                });
-                field(ui, &tr("Show Prefix/Suffix in:"), "affixIn", |ui| choice(ui, d, &a, "affixIn", &tr("Show Prefix/Suffix in:"), &affixes, true));
-                for (key, caption) in [("prefix", "Prefix:"), ("suffix", "Suffix:")] {
-                    field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
+                // Only a drawn run tells a page's height (the framework also runs the body to size it, in other rooms), and
+                // only a page without the custom marks, which scroll instead of making every page taller.
+                let measuring = ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx());
+                let used = page.output.rect.height().min(FOOTNOTE_PAGE_MOST);
+                if !measuring && !custom && used > held {
+                    ui.data_mut(|data| data.insert_temp(tallest, used));
                 }
-            });
-            if custom {
-                custom_marks(ui, d, &a, lang, &char_styles);
-            }
-            GroupBox::new(tr("Footnote Reference Number in Text"), None).id_salt("footnote_reference_box").show(ui, |ui, _| {
-                field(ui, &tr("Position:"), "refPosition", |ui| choice(ui, d, &a, "refPosition", &tr("Position:"), &positions, true));
-                field(ui, &tr("Character Style:"), "refCharStyle", |ui| {
-                    choice(ui, d, &a, "refCharStyle", &tr("Character Style:"), &char_styles, true)
-                });
-            });
-            GroupBox::new(tr("Footnote Formatting"), None).id_salt("footnote_formatting_box").show(ui, |ui, _| {
-                field(ui, &tr("Paragraph Style:"), "paraStyle", |ui| choice(ui, d, &a, "paraStyle", &tr("Paragraph Style:"), &para_styles, true));
-                field(ui, &tr("Separator:"), "separator", |ui| text(ui, d, &a, "separator", &tr("Separator:"), true));
             });
         });
     });
     None
 }
+
+/// The least height of Footnote Options' pages; the pages hold the tallest page's height above it.
+const FOOTNOTE_PAGE_HEIGHT: f32 = 330.0;
+/// The most a page's height counts for, so a run in a narrow room, where text wraps, does not stretch every page.
+const FOOTNOTE_PAGE_MOST: f32 = 560.0;
 
 /// Footnote Options › Custom: one row per mark (its text and character style, and − to remove it), Add Mark, what follows
 /// the last mark, and the first footnotes' marks as they will read.
