@@ -7319,4 +7319,3 @@ fn nested_footnotes_come_back_after_a_footnote_added_before_them() {
     assert_eq!(s.notes[1].text.text, format!("Outer{}", designcraft_doc::FOOTNOTE_REF), "the moved footnote is nested again");
     assert_eq!(s.notes[1].text.notes.iter().map(|n| n.text.text.as_str()).collect::<Vec<_>>(), ["Inner"]);
 }
-
