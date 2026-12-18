@@ -303,14 +303,18 @@ impl DesignApp {
                 return Err(e);
             }
         };
-        let faces = r.get("faces").and_then(Value::as_u64).unwrap_or(0);
+        let faces = r.get("faces").and_then(Value::as_u64).unwrap_or(0) as usize;
         let skipped = r.get("warnings").and_then(Value::as_array).map_or(0, Vec::len);
         let title = self.session.active().map(|d| d.title()).unwrap_or_default();
-        let mut text = crate::i18n::tr(&self.ui.language, "{count} fonts added to “{title}” until DesignCraft quits")
-            .replace("{count}", &faces.to_string())
+        let lang = self.ui.language.clone();
+        let counted = |one: &str, many: &str, n: usize| {
+            crate::i18n::count_label(&lang, if n == 1 && !crate::i18n::category_first(&lang) { one } else { many }, n)
+        };
+        let mut text = crate::i18n::tr(&lang, "{fonts} added to “{title}” until DesignCraft quits")
+            .replace("{fonts}", &counted("font", "fonts", faces))
             .replace("{title}", &title);
         if skipped > 0 {
-            text.push_str(&crate::i18n::tr(&self.ui.language, " ({count} files skipped)").replace("{count}", &skipped.to_string()));
+            text.push_str(&crate::i18n::tr(&lang, " ({files} skipped)").replace("{files}", &counted("file", "files", skipped)));
         }
         self.status(text);
         // Find Font, if open, lists the fonts again: the missing ones may be found now.
@@ -669,7 +673,7 @@ impl DesignApp {
             });
         }
         if path.to_ascii_lowercase().ends_with(".zip") {
-            let package = designcraft_engine::io::read_capped(path, 1 << 30).is_ok_and(|b| designcraft_engine::cmd::is_zipped_package(&b));
+            let package = designcraft_engine::cmd::is_zipped_package_file(path);
             return Some(if package { self.open_file("file.open", json!({"path": path})) } else { self.add_dropped_fonts(fonts) });
         }
         None
@@ -2251,10 +2255,10 @@ mod folder_tests {
         assert!(missing(&mut app, FAMILY));
         app.open_dropped(&font_path.to_string_lossy()).unwrap();
         assert!(!missing(&mut app, FAMILY));
-        assert!(app.ui.status.contains("1 fonts added"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("1 font added"), "{}", app.ui.status);
         assert!(!app.session.active().unwrap().is_dirty());
         app.open_dropped(&fonts_zip.to_string_lossy()).unwrap();
-        assert!(app.ui.status.contains("1 fonts added"), "a zip of fonts: {}", app.ui.status);
+        assert!(app.ui.status.contains("1 font added"), "a zip of fonts: {}", app.ui.status);
         // A package folder opens its document, its fonts beside it.
         app.open_dropped(&package.to_string_lossy()).unwrap();
         assert_eq!(app.session.documents().len(), 2);

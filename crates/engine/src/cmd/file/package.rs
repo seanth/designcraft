@@ -193,6 +193,12 @@ pub(super) fn load_document_fonts(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"documentFonts": r.faces, "warnings": warnings}))
 }
 
+/// Whether the file at `path` is a zipped package ([`is_zipped_package`]), read within the size a package's document
+/// may have: a larger file isn't one.
+pub fn is_zipped_package_file(path: &str) -> bool {
+    crate::io::read_capped(path, MAX_PACKAGE_DOCUMENT_BYTES).is_ok_and(|b| b.len() as u64 <= MAX_PACKAGE_DOCUMENT_BYTES && is_zipped_package(&b))
+}
+
 /// Whether `bytes` are a zipped package: a zip that is neither an IDML package nor a DesignCraft
 /// file, holding a document.
 pub fn is_zipped_package(bytes: &[u8]) -> bool {
