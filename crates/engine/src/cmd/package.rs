@@ -357,10 +357,17 @@ fn write_links(
         let name = link_name(a.link.as_deref().unwrap_or(&a.name), id, &mut taken);
         let path = dir.join(&name);
         root.write(&path, bytes.as_slice())?;
+        // `dir` may be relative; links are read from the document, not from where this ran.
+        let mut full = std::path::absolute(&path).map_err(|e| path_error(&path, e))?;
+        // A `..` left in it (Unix) was taken through any link before it when the file was
+        // written, but may be taken by name when the link is read: store where the copy is.
+        if full.components().any(|c| c == std::path::Component::ParentDir) {
+            full = std::fs::canonicalize(dir).map_err(|e| path_error(dir, e))?.join(&name);
+        }
         let mut na = (**a).clone();
         let link = match relative_to {
             Some(folder) => format!("{folder}/{name}"),
-            None => path.to_string_lossy().to_string(),
+            None => full.to_string_lossy().to_string(),
         };
         // The copy is the linked file now, and the original's size and time say nothing of it.
         // Its own are too recent to vouch for it yet: the first check compares the bytes and
@@ -375,7 +382,7 @@ fn write_links(
             na.link_hash = Some(hash.clone());
             na.set_link(Some(link), Some(fingerprint));
             na.data = na.data.with_source(LinkedSource {
-                path: path.to_string_lossy().into_owned(),
+                path: full.to_string_lossy().into_owned(),
                 relative: None,
                 document: None,
                 len: fingerprint.size,
@@ -482,7 +489,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some(json!({})),
         Some(o @ Value::Object(_)) => {
-            super::export::check_pdf_options(o, st.doc.page_count())?;
+            super::export::check_pdf_options("file.exportPdf", o, st.doc.page_count())?;
             Some(o.clone())
         }
         Some(v) => return Err(bad("file.package", format!("`pdf` is true, false or PDF export options, not {v}"))),

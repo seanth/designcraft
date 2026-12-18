@@ -57,7 +57,22 @@ pub(super) fn text(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled:
 /// [`text`] asking for the width of `chars` characters instead of the field length (`0` keeps the field length): a
 /// short number takes little, a title or a URL takes a line.
 pub(super) fn text_chars(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled: bool, chars: u16) -> Option<(Option<String>, String)> {
+    text_chars_named(ui, d, key, label, enabled, chars, false)
+}
+
+/// [`text_chars`] whose `label` is the field's own name when `keeps_name`, instead of the label of the [`field`] around
+/// it: a name that says more than the visible label (which class a field belongs to).
+pub(super) fn text_chars_named(
+    ui: &mut Ui,
+    d: &mut Dialog,
+    key: &str,
+    label: &str,
+    enabled: bool,
+    chars: u16,
+    keeps_name: bool,
+) -> Option<(Option<String>, String)> {
     let out = TextField::new(label.to_owned(), Bind::given(d.s(key)))
+        .keeps_name(keeps_name)
         .width_chars(chars)
         .id_salt(("frame_form_text", key))
         .limit(None::<usize>)
@@ -633,7 +648,6 @@ fn layer_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::Tokens;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
 
@@ -663,7 +677,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
