@@ -9,6 +9,11 @@ const PKG: &str = r#"xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/pac
 /// A body story whose paragraph holds `refs` (`Endnote` elements) between sentences, an endnote story holding `ranges`
 /// (`EndnoteRange` elements, separated by returns), and `option` in `designmap.xml`.
 fn package(refs: &[&str], ranges: &[&str], option: &str) -> Vec<u8> {
+    package_parts(refs, ranges, option, |_, s| s)
+}
+
+/// [`package`] with each part changed by `part` (given the part's name and its text).
+fn package_parts(refs: &[&str], ranges: &[&str], option: &str, part: impl Fn(&str, String) -> String) -> Vec<u8> {
     let mut body = String::new();
     for (k, r) in refs.iter().enumerate() {
         body.push_str(&format!(
@@ -31,16 +36,20 @@ fn package(refs: &[&str], ranges: &[&str], option: &str) -> Vec<u8> {
         r#"<TextFrame Self="t2""#,
         r#"<EndnoteTextFrame Self="ef" ParentStory="e1" PreviousTextFrame="n" NextTextFrame="n" ItemLayer="L1" ItemTransform="1 0 0 1 50 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray><PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/><PathPointType Anchor="200 100"/><PathPointType Anchor="200 0"/></PathPointArray></GeometryPathType></PathGeometry></Properties></EndnoteTextFrame><TextFrame Self="t2""#,
     );
-    zip_files(&[
-        ("designmap.xml", &map),
-        ("Resources/Graphic.xml", GRAPHIC),
-        ("Resources/Styles.xml", STYLES),
-        ("Resources/Preferences.xml", PREFS),
-        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
-        ("Spreads/Spread_sp1.xml", &spread),
-        ("Stories/Story_s1.xml", &story),
-        ("Stories/Story_e1.xml", &endnotes),
-    ])
+    let parts: Vec<(&str, String)> = [
+        ("designmap.xml", map),
+        ("Resources/Graphic.xml", GRAPHIC.to_string()),
+        ("Resources/Styles.xml", STYLES.to_string()),
+        ("Resources/Preferences.xml", PREFS.to_string()),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER.to_string()),
+        ("Spreads/Spread_sp1.xml", spread),
+        ("Stories/Story_s1.xml", story),
+        ("Stories/Story_e1.xml", endnotes),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name, part(name, text)))
+    .collect();
+    zip_files(&parts.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>())
 }
 
 /// An `EndnoteRange` with `text` after the generated number (an ACE marker) and a tab, the default separator.
@@ -149,4 +158,207 @@ fn endnotes_round_trip() {
     let esid = d.endnote_story.expect("the endnote story");
     assert_eq!(d.stories[&esid].frames.len(), 1, "its frame");
     assert!(crate::unwritten(&first).endnotes == 0, "endnotes are written, not lost");
+}
+
+/// An inline rectangle in IDML, `id` its `Self`.
+fn inline_rect(id: &str) -> String {
+    format!(
+        r#"<Rectangle Self="{id}" ItemTransform="1 0 0 1 0 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray><PathPointType Anchor="0 0"/><PathPointType Anchor="0 10"/><PathPointType Anchor="10 10"/><PathPointType Anchor="10 0"/></PathPointArray></GeometryPathType></PathGeometry></Properties><AnchoredObjectSetting AnchoredPosition="InlinePosition"/></Rectangle>"#
+    )
+}
+
+/// An endnote holding inline objects comes in with them, and the endnote frame shows them: the import doesn't fail, and
+/// each object stays in its endnote.
+#[test]
+fn imports_an_endnote_holding_inline_objects() {
+    for n in [1, 2] {
+        let objects: String = (0..n).map(|k| format!("{}<Content> and </Content>", inline_rect(&format!("i{k}")))).collect();
+        let note = format!(
+            r#"<EndnoteRange Self="r1" SourceEndnote="n1"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content><?ACE 4?>	See </Content>{objects}<Content>more.</Content></CharacterStyleRange></EndnoteRange>"#
+        );
+        let bytes = package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&note], "");
+        let r = import_idml_report(&bytes, &|_| None);
+        let d = r.unwrap_or_else(|e| panic!("{n} object(s): the import failed: {e}")).document;
+        d.check().unwrap_or_else(|e| panic!("{n} object(s): {e}"));
+        let notes = &body(&d).endnotes;
+        assert_eq!(notes.len(), 1, "{n} object(s)");
+        assert_eq!(notes[0].text.objects.len(), n, "{n} object(s) in the endnote: {:?}", notes[0].text.text);
+        assert!(notes[0].text.text.starts_with("See "), "{n} object(s): {:?}", notes[0].text.text);
+        let frame = &d.stories[&d.endnote_story.expect("the endnote story")];
+        assert_eq!(frame.objects.len(), n, "{n} object(s) shown in the endnote frame");
+    }
+}
+
+/// An endnote that starts with an inline object goes out with the number marker and separator before the object, so
+/// it comes back with the same text: no separator left after the object.
+#[test]
+fn an_endnote_starting_with_an_inline_object_round_trips() {
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content><?ACE 4?>	</Content>{}<Content> after.</Content></CharacterStyleRange></EndnoteRange>"#,
+        inline_rect("i0")
+    );
+    let bytes = package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&note], "");
+    let d = import_idml(&bytes).unwrap();
+    let first = body(&d).endnotes[0].text.text.clone();
+    assert!(first.starts_with(designcraft_doc::anchored::OBJECT_MARK), "{first:?}");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    back.check().unwrap();
+    assert_eq!(body(&back).endnotes[0].text.text, first, "the same text after a round trip");
+}
+
+/// An endnote frame in a group (export writes it so when the frame is grouped) comes in as the endnote story's frame,
+/// as it does on its own.
+#[test]
+fn imports_a_grouped_endnote_frame() {
+    let group = |name: &str, s: String| {
+        if !name.starts_with("Spreads/") {
+            return s;
+        }
+        s.replace(r#"<EndnoteTextFrame Self="ef""#, r#"<Group Self="g1" ItemLayer="L1" ItemTransform="1 0 0 1 0 0"><EndnoteTextFrame Self="ef""#)
+            .replace("</EndnoteTextFrame>", &format!("</EndnoteTextFrame>{}</Group>", inline_rect("g2")))
+    };
+    let bytes = package_parts(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&range("r1", "n1", "Grouped.")], "", group);
+    assert!(zip_text(&bytes, "Spreads/").contains(r#"<Group Self="g1""#), "the frame is grouped in the package");
+    let d = import_idml(&bytes).unwrap();
+    d.check().unwrap();
+    let story = d.endnote_story.expect("the endnote story");
+    assert_eq!(d.stories[&story].frames.len(), 1, "the grouped endnote frame came in as the endnote story's frame");
+}
+
+/// An endnote's text takes the formatting of the paragraph range around its `EndnoteRange` (here a size), as the
+/// story's other text does; the range's own character ranges still override it.
+#[test]
+fn an_endnote_keeps_the_formatting_around_its_range() {
+    let sized = |name: &str, s: String| {
+        if name != "Stories/Story_e1.xml" {
+            return s;
+        }
+        s.replacen(
+            r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">"#,
+            r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle" PointSize="18">"#,
+            1,
+        )
+    };
+    let own = r#"<EndnoteRange Self="r2" SourceEndnote="n2"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" PointSize="9"><Content><?ACE 4?>	Small.</Content></CharacterStyleRange></EndnoteRange>"#;
+    let refs = [r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#, r#"<Endnote Self="n2" EndnoteTextRange="r2"/>"#];
+    let bytes = package_parts(&refs, &[&range("r1", "n1", "Large."), own], "", sized);
+    let d = import_idml(&bytes).unwrap();
+    let notes = &body(&d).endnotes;
+    let size = |k: usize| notes[k].text.runs().next().and_then(|(_, f)| f.over.size);
+    assert_eq!(notes[0].text.text, "Large.");
+    assert_eq!(size(0), Some(18.0), "the size of the paragraph range around it");
+    assert_eq!(size(1), Some(9.0), "its own character range's size wins");
+}
+
+/// DesignCraft has endnotes only in story text. An endnote in a table cell is left out with its text, and the report
+/// says so (not that its text had no reference); the cell keeps its own text, the story's other endnotes are as they
+/// were, and the document exports without a reference to an endnote that isn't there.
+#[test]
+fn reports_an_endnote_in_a_table_cell_as_left_out() {
+    let cell = r#"<Table Self="tb" BodyRowCount="1" ColumnCount="1"><Row Name="0"/><Column Name="0"/><Cell Name="0:0"><ParagraphStyleRange><CharacterStyleRange><Content>In a cell</Content><Endnote Self="n2" EndnoteTextRange="r2"/></CharacterStyleRange></ParagraphStyleRange></Cell></Table>"#;
+    let bytes =
+        package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#, cell], &[&range("r1", "n1", "Body note."), &range("r2", "n2", "Cell note.")], "");
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    let d = &r.document;
+    d.check().unwrap();
+    let st = body(d);
+    assert_eq!(st.endnotes.iter().map(|n| n.text.text.as_str()).collect::<Vec<_>>(), ["Body note."]);
+    let cells: Vec<&designcraft_doc::Story> = st.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)).collect();
+    assert!(cells.iter().any(|c| c.text.contains("In a cell")), "the cell keeps its text");
+    assert!(cells.iter().all(|c| !c.text.contains(designcraft_doc::ENDNOTE_REF) && c.endnotes.is_empty()), "no endnote is left in the cell");
+    let left_out: Vec<&String> = r.warnings.iter().filter(|w| w.contains("n2") && w.contains("table cell")).collect();
+    assert_eq!(left_out.len(), 1, "{:?}", r.warnings);
+    assert!(!r.warnings.iter().any(|w| w.contains("r2") && w.contains("no reference")), "{:?}", r.warnings);
+    // A cell holding an endnote reference anyway (a file from elsewhere) exports without one to text that isn't there.
+    let mut d = d.clone();
+    let sid = body(&d).id;
+    let st = std::sync::Arc::make_mut(d.stories.get_mut(&sid).unwrap());
+    let t = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
+    let cell = &mut t.cells[0].text;
+    let end = cell.len();
+    cell.insert_with(end, &designcraft_doc::ENDNOTE_REF.to_string(), designcraft_doc::CharFormat::default());
+    assert_eq!(cell.endnotes.len(), 1);
+    let stories = zip_text(&export_idml(&d), "Stories/");
+    assert_eq!(stories.matches("<Endnote ").count(), stories.matches("<EndnoteRange ").count(), "every reference has its text");
+}
+
+/// The endnote frame follows a change to an endnote's inline object alone (no text or format changing with it).
+#[test]
+fn the_endnote_frame_follows_a_change_to_an_endnotes_object() {
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1"><CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content><?ACE 4?>	See </Content>{}<Content>.</Content></CharacterStyleRange></EndnoteRange>"#,
+        inline_rect("i0")
+    );
+    let mut d = import_idml(&package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&note], "")).unwrap();
+    let sid = body(&d).id;
+    let frame_object = |d: &Document| d.stories[&d.endnote_story.unwrap()].objects[0].item.name.clone();
+    assert_ne!(frame_object(&d), "Renamed");
+    let st = std::sync::Arc::make_mut(d.stories.get_mut(&sid).unwrap());
+    let n = st.endnote_mut(st.endnotes[0].id).unwrap();
+    std::sync::Arc::make_mut(&mut n.text.objects[0]).item.name = "Renamed".into();
+    d.sync_endnote_story();
+    d.check().unwrap();
+    assert_eq!(frame_object(&d), "Renamed", "the frame shows the changed object");
+    let before = d.stories[&d.endnote_story.unwrap()].clone();
+    d.sync_endnote_story();
+    assert!(std::sync::Arc::ptr_eq(&before, &d.stories[&d.endnote_story.unwrap()]), "nothing changed: the frame is left as it is");
+}
+
+/// An endnote that starts with a cross-reference goes out with the number marker and separator before it, so it comes
+/// back with the same text: no separator left after the cross-reference.
+#[test]
+fn an_endnote_starting_with_a_cross_reference_round_trips() {
+    const CSR: &str = r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">"#;
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1">{CSR}<Content><?ACE 4?>	</Content></CharacterStyleRange><CrossReferenceSource Self="x1" AppliedFormat="n">{CSR}<Content>Section 2</Content></CharacterStyleRange></CrossReferenceSource>{CSR}<Content> says more.</Content></CharacterStyleRange></EndnoteRange>"#
+    );
+    let d = import_idml(&package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&note], "")).unwrap();
+    let first = body(&d).endnotes[0].text.text.clone();
+    assert!(first.starts_with(designcraft_doc::xref::XREF_MARK), "{first:?}");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    back.check().unwrap();
+    assert_eq!(body(&back).endnotes[0].text.text, first, "the same text after a round trip");
+}
+
+/// A cross-reference in an endnote points at its destination, as one in a story does: once the endnote's text is
+/// attached, its target is the body's anchor, and it goes out pointing there.
+#[test]
+fn a_cross_reference_in_an_endnote_points_at_its_destination() {
+    const CSR: &str = r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">"#;
+    let anchor = r#"<HyperlinkTextDestination Self="htd1" Name="Here"/><Endnote Self="n1" EndnoteTextRange="r1"/>"#;
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1">{CSR}<Content><?ACE 4?>	See </Content></CharacterStyleRange><CrossReferenceSource Self="x1" AppliedFormat="n">{CSR}<Content>above</Content></CharacterStyleRange></CrossReferenceSource>{CSR}<Content>.</Content></CharacterStyleRange></EndnoteRange>"#
+    );
+    let link = r#"<Hyperlink Self="h1" Name="To here" Source="x1" Visible="true" DestinationUniqueKey="1"><Properties><Destination type="object">htd1</Destination></Properties></Hyperlink>"#;
+    let d = import_idml(&package(&[anchor], &[&note], link)).unwrap();
+    d.check().unwrap();
+    let st = body(&d);
+    assert_eq!(st.anchors.len(), 1, "the body's anchor");
+    let target = |st: &designcraft_doc::Story| st.endnotes[0].text.xrefs.first().map(|x| x.target);
+    assert_eq!(target(st), Some(st.anchors[0].id), "the endnote's cross-reference points at the body's anchor");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let st = body(&back);
+    assert_eq!(target(st), Some(st.anchors[0].id), "and still does after a round trip");
+}
+
+/// An endnote's paragraph format (here a style of its own, which sets the size) goes out with it, so it comes back the
+/// same, not as Endnote Options' paragraph style.
+#[test]
+fn an_endnotes_paragraph_style_round_trips() {
+    let styled = |name: &str, s: String| match name {
+        "Resources/Styles.xml" => s.replacen(
+            "</RootParagraphStyleGroup>",
+            r#"<ParagraphStyle Self="ParagraphStyle/Big note" Name="Big note" PointSize="18"/></RootParagraphStyleGroup>"#,
+            1,
+        ),
+        "Stories/Story_e1.xml" => s.replacen("ParagraphStyle/$ID/NormalParagraphStyle", "ParagraphStyle/Big note", 1),
+        _ => s,
+    };
+    let bytes = package_parts(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&range("r1", "n1", "Large.")], "", styled);
+    let d = import_idml(&bytes).unwrap();
+    let style = |d: &Document| body(d).endnotes[0].text.paras[0].style.clone();
+    let first = style(&d);
+    assert!(first.contains("Big note"), "{first:?}");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(style(&back), first, "the endnote's own paragraph style after a round trip");
 }
