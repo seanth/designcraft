@@ -763,26 +763,6 @@ mod tests {
         h.state().session.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().options.clone()
     }
 
-    /// Text Frame Options keeps one size: OK and Cancel stay where they are on every page, the first time each page is
-    /// shown and every time after.
-    #[test]
-    fn text_frame_options_keeps_its_size_on_every_page() {
-        let (mut app, _) = app_with_text_frame();
-        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
-        let mut h = harness(app);
-        let buttons = |h: &Harness<'_, DesignApp>| {
-            let at = |label: &str| h.get_by_role_and_label(Role::Button, label).rect();
-            (at("OK"), at("Cancel"))
-        };
-        let first = buttons(&h);
-        for round in 0..2 {
-            for page in ["Column Rules", "Baseline Options", "Auto-Size", "Footnotes", "General"] {
-                click(&mut h, Role::ListItem, page);
-                assert_eq!(buttons(&h), first, "{page}, round {}", round + 1);
-            }
-        }
-    }
-
     /// Footnotes: the span and spacing controls follow the "own options" checkbox (while it is off they show the
     /// document's and a click changes nothing); turned on, OK gives the frame its own footnote options in one command.
     #[test]
@@ -845,6 +825,26 @@ mod tests {
         assert_eq!(shows(&h), (true, Some(20.0), Some(4.0)), "on again, the frame's own come back");
         click(&mut h, Role::Button, "OK");
         assert_eq!(frame_options(&h, id).footnotes, before.footnotes);
+    }
+
+    /// Text Frame Options keeps one size: OK and Cancel stay where they are on every page, the first time each page is
+    /// shown and every time after.
+    #[test]
+    fn text_frame_options_keeps_its_size_on_every_page() {
+        let (mut app, _) = app_with_text_frame();
+        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
+        let mut h = harness(app);
+        let buttons = |h: &Harness<'_, DesignApp>| {
+            let at = |label: &str| h.get_by_role_and_label(Role::Button, label).rect();
+            (at("OK"), at("Cancel"))
+        };
+        let first = buttons(&h);
+        for round in 0..2 {
+            for page in ["Column Rules", "Baseline Options", "Auto-Size", "Footnotes", "General"] {
+                click(&mut h, Role::ListItem, page);
+                assert_eq!(buttons(&h), first, "{page}, round {}", round + 1);
+            }
+        }
     }
 
     /// Regression: the framework form must edit the same draft and end in the same single command and undo step as the
