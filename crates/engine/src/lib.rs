@@ -1913,6 +1913,8 @@ impl Session {
         // would undo.
         let kept = doc.keep_endnote_frame_text(&st.doc, caret, frame_edits.as_deref()).map_err(|why| crate::cmd::bad("endnote frame", why))?;
         doc.keep_endnote_frame_formatting(&st.doc);
+        doc.keep_endnote_frame_objects(&st.doc);
+        doc.keep_endnote_frame_xrefs(&st.doc);
         doc.sync_endnote_story();
         // Text and frames copied or deleted: anchored items keep ids and stories of their own. The
         // repair copies and removes stories with their endnotes, so the endnotes follow it.
