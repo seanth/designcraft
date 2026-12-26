@@ -1336,12 +1336,15 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (None, None)
     };
+    let selected = s.doc()?.selection.clone();
+    // For each frame edit, whether it is counted in `done.count` (made, not added, not left as it was).
+    let mut frame_counted: Vec<bool> = Vec::new();
     let clip_cost = clip.formatted_cost();
     let ChangeClip { plain, slice, cut_out, mut left_out } = clip;
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
     let whole = context.domain != Domain::Selection;
     let unedited = s.doc()?.doc.clone();
-    let (done, changed, removed) = s.edit(|d, sel| {
+    let ((mut done, changed, removed), kept) = s.edit_noting(|d, sel, frame_edits| {
         let styles = d.styles.clone();
         let mut done = Outcome::default();
         let mut built = 0usize;
@@ -1488,6 +1491,17 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                         d.adjust_text_ranges(sid, e.range.clone(), len);
                     }
                 }
+                // In the endnote frame, the replacements go into the endnotes where they were made: every edit, a match
+                // left as it was too, so they describe the frame's new text.
+                if Some(sid) == d.endnote_story && !edits.is_empty() {
+                    let lens = edits.iter().zip(&new_lens);
+                    *frame_edits = Some(
+                        lens.clone()
+                            .map(|(e, len)| designcraft_doc::TextEdit { old: e.range.clone(), new_len: len.unwrap_or(e.range.len()) })
+                            .collect(),
+                    );
+                    frame_counted = lens.map(|(e, len)| len.is_some() && !e.added).collect();
+                }
             }
             // Change leaves the changed text selected.
             if let Some((_, _, range)) = &found
@@ -1506,6 +1520,15 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         done.left_out = clipped && left_out;
         Ok((done, changed, removed))
     })?;
+    // In the endnote frame, a replacement the frame's rebuild undid (in generated text, or in an endnote the same
+    // command took out) wasn't made: it isn't counted, and Change on it leaves the found text selected as it was.
+    let undone = kept.iter().zip(&frame_counted).filter(|(k, counted)| **counted && !**k).count();
+    done.count = done.count.saturating_sub(undone);
+    // Change makes one replacement: undone, it is the found text's.
+    let changed = changed.filter(|_| undone == 0);
+    if found.is_some() && undone > 0 {
+        s.doc_mut()?.selection = selected;
+    }
     if done.count == 0 {
         // Nothing was edited: no undo step.
         s.doc_mut()?.doc = unedited;
