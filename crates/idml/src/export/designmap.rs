@@ -1,6 +1,26 @@
 use super::common::{uid, xref_format_self};
 use super::{CHAR_BUILTINS, Document, El, Ex, HashSet, PARA_BUILTINS, names, num};
 
+/// The settings InDesign has no place for, kept as document labels it carries along: the root's `Properties`, if
+/// there are any.
+fn document_labels(d: &Document) -> Option<El> {
+    let mut label = El::new("Label");
+    if let Some(c) = d.footnote_options.custom()
+        && let Some(json) = footnote_marks_label(c, d.footnote_options.style)
+    {
+        label.push(El::new("KeyValuePair").attr("Key", names::FOOTNOTE_MARKS_LABEL).attr("Value", json));
+    }
+    if let Some(json) = nested_footnotes_label(d) {
+        label.push(El::new("KeyValuePair").attr("Key", names::NESTED_FOOTNOTES_LABEL).attr("Value", json));
+    }
+    if label.children.is_empty() {
+        return None;
+    }
+    let mut props = El::new("Properties");
+    props.push(label);
+    Some(props)
+}
+
 impl<'a> Ex<'a> {
     // ---------- designmap ----------
 
@@ -22,19 +42,7 @@ impl<'a> Ex<'a> {
         if !d.color_profiles.is_empty() {
             self.warnings.push("the document's colour profiles and intents (Edit › Assign Profiles) are not written to IDML".to_string());
         }
-        // Settings InDesign has no place for, kept as document labels it carries along.
-        let mut label = El::new("Label");
-        if let Some(c) = d.footnote_options.custom()
-            && let Some(json) = footnote_marks_label(c, d.footnote_options.style)
-        {
-            label.push(El::new("KeyValuePair").attr("Key", names::FOOTNOTE_MARKS_LABEL).attr("Value", json));
-        }
-        if let Some(json) = nested_footnotes_label(d) {
-            label.push(El::new("KeyValuePair").attr("Key", names::NESTED_FOOTNOTES_LABEL).attr("Value", json));
-        }
-        if !label.children.is_empty() {
-            let mut props = El::new("Properties");
-            props.push(label);
+        if let Some(props) = document_labels(d) {
             root.push(props);
         }
         for lang in craft_idml::model::default_languages() {
